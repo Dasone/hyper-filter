@@ -158,14 +158,34 @@ class FilterOverlay {
 
     // hotkey may be a string ('ctrl+shift+f') or an array of strings (several bindings)
     this.hotkeys = [].concat(cfg.hotkey || DEFAULTS.hotkey).filter(Boolean).map(parseHotkey);
+    // Listen on document (capture) so the hotkey / Esc work wherever focus ended up in this
+    // pane — the filter box, the hidden terminal underneath, or nowhere (document.body).
     this.onKey = (e) => {
+      const a = document.activeElement;
+      const inPane = this.host.contains(a) || (this.open && (!a || a === document.body));
+      if (!inPane) return;
       if (this.hotkeys.some((hk) => hotkeyMatches(e, hk))) {
         e.preventDefault();
         e.stopPropagation();
         this.open ? this.close() : this.show();
+      } else if (this.open && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.close();
+      } else if (this.open && !this.root.contains(a) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // focus is outside the filter UI: send typing to the filter box instead of the hidden terminal
+        this.input.focus();
       }
     };
-    this.host.addEventListener('keydown', this.onKey, true);
+    document.addEventListener('keydown', this.onKey, true);
+    // Hyper re-focuses the terminal on clicks / window focus; keep the keyboard in the overlay while open.
+    this.onFocusIn = (e) => {
+      if (!this.open || this.root.contains(e.target)) return;
+      setTimeout(() => {
+        if (this.open && !this.root.contains(document.activeElement)) this.input.focus();
+      }, 0);
+    };
+    this.host.addEventListener('focusin', this.onFocusIn, true);
 
     const sched = () => this.schedule();
     if (xterm.onWriteParsed) this.subs.push(xterm.onWriteParsed(sched));
@@ -219,6 +239,15 @@ class FilterOverlay {
       e.stopPropagation(); // keep Hyper/xterm from seeing keys typed in the filter box
     });
     this.root.addEventListener('keypress', (e) => e.stopPropagation());
+    // Don't let Hyper's mouse handlers refocus the terminal underneath; clicking empty
+    // overlay space returns focus to the filter box (unless the user is selecting text).
+    this.root.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.root.addEventListener('mouseup', (e) => {
+      e.stopPropagation();
+      const sel = window.getSelection();
+      const t = e.target;
+      if ((!sel || sel.isCollapsed) && !(t.closest && t.closest('input,button'))) this.input.focus();
+    });
   }
 
   syncControls() {
@@ -383,7 +412,8 @@ class FilterOverlay {
     clearTimeout(this.timer);
     this.subs.forEach((d) => { try { d.dispose(); } catch (_) {} });
     this.expansions.forEach((e) => { try { e.marker && e.marker.dispose(); } catch (_) {} });
-    if (this.host && this.onKey) this.host.removeEventListener('keydown', this.onKey, true);
+    if (this.onKey) document.removeEventListener('keydown', this.onKey, true);
+    if (this.host && this.onFocusIn) this.host.removeEventListener('focusin', this.onFocusIn, true);
     if (this.root && this.root.parentNode) this.root.parentNode.removeChild(this.root);
   }
 }
