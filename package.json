@@ -1,0 +1,12 @@
+{
+  "name": "hyper-filter",
+  "version": "1.0.0",
+  "description": "Live filter overlay for Hyper: show only lines matching words/regex, with context lines and click-to-expand gaps.",
+  "main": "index.js",
+  "files": ["index.js", "core.js", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node test.js"
+  },
+  "license": "MIT",
+  "keywords": ["hyper", "hyperterm", "hyper-plugin", "plugin", "filter", "grep", "logs", "search"]
+}
