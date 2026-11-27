@@ -3,7 +3,7 @@ const { compileMatcher, computeView, joinWrapped } = require('./core');
 
 const lines = Array.from({ length: 40 }, (_, i) => `line ${i}`);
 lines[5] = 'ERROR boom'; lines[30] = 'error again';
-let m = compileMatcher({ pattern: 'error', mode: 'any', caseSensitive: false });
+let m = compileMatcher({ pattern: 'error', caseSensitive: false });
 let v = computeView({ lines, matcher: m, before: 1, after: 2, expansions: [] });
 assert.strictEqual(v.matchCount, 2);
 assert.deepStrictEqual(v.items.filter(i => i.type === 'gap').map(g => [g.hidden, g.downAnchor, g.upAnchor]),
@@ -12,12 +12,22 @@ assert.deepStrictEqual(v.items.filter(i => i.type === 'gap').map(g => [g.hidden,
 v = computeView({ lines, matcher: m, before: 1, after: 2,
   expansions: [{ dir: 'down', anchor: 7, count: 10 }, { dir: 'up', anchor: 29, count: 3 }] });
 assert.deepStrictEqual(v.items.filter(i => i.type === 'gap').map(g => g.hidden), [4, 8, 7]);
-// AND / NOT / regex / highlight
-m = compileMatcher({ pattern: 'line !"1" ', mode: 'all', caseSensitive: false });
-assert(!m.test('line 1') && m.test('line 2'));
-m = compileMatcher({ pattern: 'ERR(OR)?\\b', mode: 'regex', caseSensitive: true });
-assert(m.test('ERROR x') && !m.test('error'));
-assert.ok(compileMatcher({ pattern: '(', mode: 'regex' }).error);
+// | and & , ! , escapes, whole word, regex
+const M = (pattern, o = {}) => compileMatcher({ pattern, caseSensitive: false, wholeWord: false, regex: false, ...o });
+assert(M('foo | bar').test('a bar b') && !M('foo | bar').test('baz'));
+assert(M('foo & bar').test('bar foo') && !M('foo & bar').test('foo'));
+assert(M('a & b | c').test('c') && M('a & b | c').test('a b') && !M('a & b | c').test('a'));
+assert(M('error & !heartbeat').test('error x') && !M('error & !heartbeat').test('error heartbeat'));
+assert(M('connection refused').test('Connection refused!') && !M('connection refused').test('connection  refused'));
+assert(M('a\\|b').test('xa|bx') && !M('a\\|b').test('a') && M('a\\&b').test('a&b'));
+assert(M('\\!x').test('!x'));
+assert(M('cat', { wholeWord: true }).test('a cat.') && !M('cat', { wholeWord: true }).test('concatenate'));
+assert(M('ERR(OR)?\\b', { regex: true, caseSensitive: true }).test('ERROR x') && !M('ERR(OR)?\\b', { regex: true, caseSensitive: true }).test('error'));
+assert(M('a|b', { regex: true }).test('b'));
+assert(M('cat', { regex: true, wholeWord: true }).test('cat') && !M('cat', { regex: true, wholeWord: true }).test('cats'));
+assert.ok(M('(', { regex: true }).error);
+assert.strictEqual(M(' | & ').empty, true);
+const hl = M('foo & !bar | baz').highlight; assert.deepStrictEqual('foo baz bar'.match(hl), ['foo', 'baz']);
 assert.deepStrictEqual(joinWrapped([{ text: 'ab ', isWrapped: false }, { text: 'cd', isWrapped: true }, { text: 'x', isWrapped: false }]),
   [{ start: 0, text: 'ab cd' }, { start: 2, text: 'x' }]);
 console.log('ok');

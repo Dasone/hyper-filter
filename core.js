@@ -5,48 +5,64 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// 'foo "bar baz" !noise' -> [{t:'foo',neg:false},{t:'bar baz',neg:false},{t:'noise',neg:true}]
-function tokenize(pattern) {
-  const out = [];
-  const re = /(!?)(?:"([^"]*)"|(\S+))/g;
-  let m;
-  while ((m = re.exec(pattern))) {
-    const t = m[2] !== undefined ? m[2] : m[3];
-    if (t) out.push({ t, neg: m[1] === '!' });
+// Plain-mode syntax:  a & b | c & !d   ->  (a AND b) OR (c AND NOT d)
+//   '&' binds tighter than '|'; terms are trimmed and may contain spaces.
+//   '!' at the start of a term excludes it. Escape with a backslash: \| \& \! \
+// Returns groups: [[{t, neg}, ...], ...]  (OR of ANDs)
+function parseExpression(pattern) {
+  const groups = [[]];
+  let cur = '';
+  let neg = false;
+  let started = false; // any non-space char seen in the current term
+  const flush = () => {
+    const t = cur.trim();
+    if (t) groups[groups.length - 1].push({ t, neg });
+    cur = ''; neg = false; started = false;
+  };
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '\\' && i + 1 < pattern.length && '|&!\\'.includes(pattern[i + 1])) {
+      cur += pattern[++i]; started = true;
+    } else if (c === '|') { flush(); groups.push([]); }
+    else if (c === '&') flush();
+    else if (c === '!' && !started) { neg = true; started = true; }
+    else { cur += c; if (c.trim()) started = true; }
   }
-  return out;
+  flush();
+  return groups.filter((g) => g.length);
+}
+
+function termSource(t, whole) {
+  const src = escapeRe(t);
+  return whole ? `(?<!\\w)(?:${src})(?!\\w)` : src;
 }
 
 /**
- * mode: 'any' (OR of words) | 'all' (AND of words) | 'regex'
- * In word modes, a word prefixed with ! must NOT appear. "quoted phrases" allowed.
+ * opts: { pattern, caseSensitive, wholeWord, regex }
+ * regex=false: pattern uses | & ! (see parseExpression). regex=true: pattern is one regex.
  * Returns { empty, test(line), highlight: RegExp|null, error: string|null }
  */
-function compileMatcher({ pattern, mode, caseSensitive }) {
+function compileMatcher({ pattern, caseSensitive, wholeWord, regex }) {
   const flags = caseSensitive ? '' : 'i';
   if (!pattern) return { empty: true, test: () => true, highlight: null, error: null };
 
-  if (mode === 'regex') {
+  if (regex) {
     try {
-      const re = new RegExp(pattern, flags);
-      const hl = new RegExp(pattern, flags + 'g');
+      const src = wholeWord ? `(?<!\\w)(?:${pattern})(?!\\w)` : pattern;
+      const re = new RegExp(src, flags);
+      const hl = new RegExp(src, flags + 'g');
       return { empty: false, test: (l) => re.test(l), highlight: hl, error: null };
     } catch (e) {
       return { empty: false, test: () => false, highlight: null, error: e.message };
     }
   }
 
-  const toks = tokenize(pattern);
-  const pos = toks.filter((x) => !x.neg).map((x) => new RegExp(escapeRe(x.t), flags));
-  const neg = toks.filter((x) => x.neg).map((x) => new RegExp(escapeRe(x.t), flags));
-  if (!pos.length && !neg.length) return { empty: true, test: () => true, highlight: null, error: null };
+  const groups = parseExpression(pattern).map((g) =>
+    g.map((x) => ({ neg: x.neg, re: new RegExp(termSource(x.t, wholeWord), flags), src: termSource(x.t, wholeWord) })));
+  if (!groups.length) return { empty: true, test: () => true, highlight: null, error: null };
 
-  const test = (l) => {
-    for (const r of neg) if (r.test(l)) return false;
-    if (!pos.length) return true;
-    return mode === 'all' ? pos.every((r) => r.test(l)) : pos.some((r) => r.test(l));
-  };
-  const hlSrc = toks.filter((x) => !x.neg).map((x) => escapeRe(x.t)).join('|');
+  const test = (l) => groups.some((g) => g.every((x) => x.re.test(l) !== x.neg));
+  const hlSrc = [...new Set(groups.flat().filter((x) => !x.neg).map((x) => x.src))].join('|');
   return { empty: false, test, highlight: hlSrc ? new RegExp(hlSrc, flags + 'g') : null, error: null };
 }
 
@@ -108,4 +124,4 @@ function joinWrapped(rows) {
   return out;
 }
 
-module.exports = { compileMatcher, computeView, joinWrapped, tokenize, escapeRe };
+module.exports = { compileMatcher, computeView, joinWrapped, parseExpression, escapeRe };

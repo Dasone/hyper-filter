@@ -6,8 +6,9 @@ const DEFAULTS = {
   expandStep: 10, // lines revealed per click on "...v" / "...^"
   contextBefore: 2, // default lines shown above each hit (adjustable in the UI)
   contextAfter: 2, // default lines shown below each hit (adjustable in the UI)
-  mode: 'any', // 'any' (OR words) | 'all' (AND words) | 'regex'
-  caseSensitive: false,
+  caseSensitive: false, // initial state of the Aa button
+  wholeWord: false, // initial state of the W button
+  regex: false, // initial state of the .* button
   followOutput: true, // keep scrolled to the bottom while new output arrives
   refreshMs: 120, // live-update throttle
   highlightColor: '#ffd33d', // background of highlighted keywords
@@ -123,6 +124,15 @@ function injectStyle() {
   document.head.appendChild(s);
 }
 
+// Button states + context line counts persist across filterings, panes and restarts.
+const STORE_KEY = 'hyper-filter:state';
+function loadState() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (_) { return {}; }
+}
+function saveState(st) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(st)); } catch (_) {}
+}
+
 // ---------- per-terminal overlay ----------
 class FilterOverlay {
   constructor(termComp, getProps) {
@@ -130,10 +140,13 @@ class FilterOverlay {
     this.getProps = getProps;
     this.open = false;
     this.pattern = '';
-    this.mode = cfg.mode;
-    this.cs = !!cfg.caseSensitive;
-    this.before = cfg.contextBefore;
-    this.after = cfg.contextAfter;
+    const saved = loadState();
+    const pick = (k, d) => (saved[k] !== undefined ? saved[k] : d);
+    this.cs = !!pick('cs', cfg.caseSensitive);
+    this.word = !!pick('word', cfg.wholeWord);
+    this.regex = !!pick('regex', cfg.regex);
+    this.before = pick('before', cfg.contextBefore);
+    this.after = pick('after', cfg.contextAfter);
     this.expansions = [];
     this.lastLines = [];
     this.stick = true;
@@ -168,7 +181,9 @@ class FilterOverlay {
       if (this.hotkeys.some((hk) => hotkeyMatches(e, hk))) {
         e.preventDefault();
         e.stopPropagation();
-        this.open ? this.close() : this.show();
+        if (!this.open) this.show();
+        else if (this.root.contains(a)) this.close(); // in the filter: hide it
+        else { this.input.focus(); this.input.select(); } // in the terminal: jump up to the filter
       } else if (this.open && e.key === 'Escape' && this.root.contains(a)) {
         e.preventDefault();
         e.stopPropagation();
@@ -190,27 +205,28 @@ class FilterOverlay {
   buildUI() {
     if (this.root) return;
     const input = (this.input = h('input', { class: 'hf-input', type: 'text', spellcheck: 'false',
-      placeholder: 'filter: words, "phrase", !exclude  (or regex)  — Esc to close' }));
-    this.modeBtn = h('button', { class: 'hf-btn', title: 'Match mode: any word (OR) / all words (AND) / regex' });
-    this.csBtn = h('button', { class: 'hf-btn', text: 'Aa', title: 'Case sensitive' });
+      placeholder: 'a | b = OR,  a & b = AND,  !a = exclude,  \\| \\& to escape   (Esc closes)' }));
+    this.csBtn = h('button', { class: 'hf-btn', text: 'Aa', title: 'Match case' });
+    this.wordBtn = h('button', { class: 'hf-btn', text: 'W', title: 'Whole words only' });
+    this.reBtn = h('button', { class: 'hf-btn', text: '.*', title: 'Regular expression (disables | & ! syntax)' });
     this.beforeIn = h('input', { class: 'hf-num', type: 'number', min: '0', max: '1000', title: 'Lines to show ABOVE each hit' });
     this.afterIn = h('input', { class: 'hf-num', type: 'number', min: '0', max: '1000', title: 'Lines to show BELOW each hit' });
     this.status = h('span', { class: 'hf-status' });
     const closeBtn = h('button', { class: 'hf-btn', text: '✕', title: 'Close (Esc)' });
-    const bar = h('div', { class: 'hf-bar' }, input, this.modeBtn, this.csBtn,
+    const bar = h('div', { class: 'hf-bar' }, input, this.csBtn, this.wordBtn, this.reBtn,
       h('span', { text: '▲' }), this.beforeIn, h('span', { text: '▼' }), this.afterIn, this.status, closeBtn);
     this.body = h('div', { class: 'hf-body' });
     this.root = h('div', { class: 'hf-root' }, bar, this.body);
     this.host.appendChild(this.root);
 
     input.addEventListener('input', () => { this.pattern = input.value; this.expansions = []; this.schedule(true); });
-    this.modeBtn.addEventListener('click', () => {
-      this.mode = this.mode === 'any' ? 'all' : this.mode === 'all' ? 'regex' : 'any';
-      this.expansions = []; this.syncControls(); this.schedule(true);
+    const toggle = (btn, key) => btn.addEventListener('click', () => {
+      this[key] = !this[key]; this.expansions = []; this.persist(); this.syncControls(); this.schedule(true);
+      this.input.focus();
     });
-    this.csBtn.addEventListener('click', () => { this.cs = !this.cs; this.expansions = []; this.syncControls(); this.schedule(true); });
+    toggle(this.csBtn, 'cs'); toggle(this.wordBtn, 'word'); toggle(this.reBtn, 'regex');
     const num = (el, key) => el.addEventListener('input', () => {
-      this.expansions = []; this[key] = Math.max(0, parseInt(el.value, 10) || 0); this.schedule(true);
+      this.expansions = []; this[key] = Math.max(0, parseInt(el.value, 10) || 0); this.persist(); this.schedule(true);
     });
     num(this.beforeIn, 'before'); num(this.afterIn, 'after');
     closeBtn.addEventListener('click', () => this.close());
@@ -242,10 +258,14 @@ class FilterOverlay {
     });
   }
 
+  persist() {
+    saveState({ cs: this.cs, word: this.word, regex: this.regex, before: this.before, after: this.after });
+  }
+
   syncControls() {
-    this.modeBtn.textContent = this.mode === 'any' ? 'OR' : this.mode === 'all' ? 'AND' : '.*';
-    this.modeBtn.classList.toggle('hf-on', this.mode === 'regex');
     this.csBtn.classList.toggle('hf-on', this.cs);
+    this.wordBtn.classList.toggle('hf-on', this.word);
+    this.reBtn.classList.toggle('hf-on', this.regex);
     if (document.activeElement !== this.beforeIn) this.beforeIn.value = this.before;
     if (document.activeElement !== this.afterIn) this.afterIn.value = this.after;
   }
@@ -274,9 +294,13 @@ class FilterOverlay {
     try { this.xterm.scrollToBottom(); } catch (_) {}
     this.layout();
     const sel = (this.xterm.getSelection && this.xterm.getSelection()) || '';
-    if (sel && !/\n/.test(sel.trim())) {
-      this.pattern = /\s/.test(sel.trim()) ? `"${sel.trim()}"` : sel.trim();
-      this.expansions = [];
+    // the search text is cleared on every open (buttons / context counts persist);
+    // a single-line terminal selection prefills it, escaped so it matches literally
+    this.pattern = '';
+    this.expansions = [];
+    const t = sel.trim();
+    if (t && !/\n/.test(t)) {
+      this.pattern = this.regex ? core.escapeRe(t) : t.replace(/[\\|&]/g, '\\$&').replace(/^!/, '\\!');
     }
     this.input.value = this.pattern;
     this.syncControls();
@@ -347,7 +371,7 @@ class FilterOverlay {
     this.layout();
     const lines = this.readLines();
     this.lastLines = lines;
-    const matcher = core.compileMatcher({ pattern: this.pattern, mode: this.mode, caseSensitive: this.cs });
+    const matcher = core.compileMatcher({ pattern: this.pattern, caseSensitive: this.cs, wholeWord: this.word, regex: this.regex });
     this.input.classList.toggle('hf-bad', !!matcher.error);
     const view = core.computeView({
       lines: lines.map((l) => l.text), matcher,
