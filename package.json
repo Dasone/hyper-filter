@@ -7,6 +7,15 @@
   "scripts": {
     "test": "node test.js"
   },
+  "author": "Samuel Haggren (https://github.com/Dasone)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dasone/hyper-filter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Dasone/hyper-filter/issues"
+  },
+  "homepage": "https://github.com/Dasone/hyper-filter#readme",
   "license": "MIT",
   "keywords": ["hyper", "hyperterm", "hyper-plugin", "plugin", "filter", "grep", "logs", "search"]
 }
