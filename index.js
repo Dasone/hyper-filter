@@ -12,6 +12,7 @@ const DEFAULTS = {
   refreshMs: 120, // live-update throttle
   highlightColor: '#ffd33d', // background of highlighted keywords
   highlightTextColor: '#000000',
+  terminalRows: 5, // terminal rows kept visible/usable below the filter panel
 };
 
 let cfg = Object.assign({}, DEFAULTS);
@@ -89,7 +90,7 @@ function injectStyle() {
   styleInjected = true;
   const s = document.createElement('style');
   s.textContent = `
-.hf-root{position:absolute;top:0;left:0;right:0;bottom:0;z-index:50;display:none;flex-direction:column;
+.hf-root{position:absolute;top:0;left:0;right:0;bottom:0;z-index:50;border-bottom:2px solid var(--hf-accent);box-sizing:border-box;display:none;flex-direction:column;
   background:var(--hf-bg);color:var(--hf-fg);font-family:var(--hf-font);font-size:var(--hf-size)}
 .hf-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid rgba(127,127,127,.35);
   flex:none;font:12px system-ui,sans-serif}
@@ -158,34 +159,25 @@ class FilterOverlay {
 
     // hotkey may be a string ('ctrl+shift+f') or an array of strings (several bindings)
     this.hotkeys = [].concat(cfg.hotkey || DEFAULTS.hotkey).filter(Boolean).map(parseHotkey);
-    // Listen on document (capture) so the hotkey / Esc work wherever focus ended up in this
-    // pane — the filter box, the hidden terminal underneath, or nowhere (document.body).
+    // Listen on document (capture) so the hotkey works from the filter box AND from the
+    // terminal strip below it. Esc closes only when focus is inside the filter panel
+    // (so Esc still reaches vim/less etc. when you are typing in the terminal).
     this.onKey = (e) => {
       const a = document.activeElement;
-      const inPane = this.host.contains(a) || (this.open && (!a || a === document.body));
-      if (!inPane) return;
+      if (!this.host.contains(a)) return;
       if (this.hotkeys.some((hk) => hotkeyMatches(e, hk))) {
         e.preventDefault();
         e.stopPropagation();
         this.open ? this.close() : this.show();
-      } else if (this.open && e.key === 'Escape') {
+      } else if (this.open && e.key === 'Escape' && this.root.contains(a)) {
         e.preventDefault();
         e.stopPropagation();
         this.close();
-      } else if (this.open && !this.root.contains(a) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        // focus is outside the filter UI: send typing to the filter box instead of the hidden terminal
-        this.input.focus();
       }
     };
     document.addEventListener('keydown', this.onKey, true);
-    // Hyper re-focuses the terminal on clicks / window focus; keep the keyboard in the overlay while open.
-    this.onFocusIn = (e) => {
-      if (!this.open || this.root.contains(e.target)) return;
-      setTimeout(() => {
-        if (this.open && !this.root.contains(document.activeElement)) this.input.focus();
-      }, 0);
-    };
-    this.host.addEventListener('focusin', this.onFocusIn, true);
+    this.ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => this.layout()) : null;
+    if (this.ro) this.ro.observe(this.host);
 
     const sched = () => this.schedule();
     if (xterm.onWriteParsed) this.subs.push(xterm.onWriteParsed(sched));
@@ -279,6 +271,8 @@ class FilterOverlay {
     this.open = true;
     this.applyTheme();
     this.root.style.display = 'flex';
+    try { this.xterm.scrollToBottom(); } catch (_) {}
+    this.layout();
     const sel = (this.xterm.getSelection && this.xterm.getSelection()) || '';
     if (sel && !/\n/.test(sel.trim())) {
       this.pattern = /\s/.test(sel.trim()) ? `"${sel.trim()}"` : sel.trim();
@@ -304,6 +298,22 @@ class FilterOverlay {
     if (now) { clearTimeout(this.timer); this.timer = null; return this.refresh(); }
     if (this.timer) return;
     this.timer = setTimeout(() => { this.timer = null; this.refresh(); }, cfg.refreshMs);
+  }
+
+  // Panel covers the top of the pane; the last `terminalRows` rows up to the cursor stay visible.
+  layout() {
+    if (!this.open || !this.xterm || !this.root) return;
+    const x = this.xterm;
+    const screen = x.element.querySelector('.xterm-screen') || x.element;
+    const sr = screen.getBoundingClientRect();
+    const hr = this.host.getBoundingClientRect();
+    if (!x.rows || !sr.height) return;
+    const rowH = sr.height / x.rows;
+    const k = Math.max(1, cfg.terminalRows | 0);
+    const cursorY = x.buffer.active.cursorY;
+    const coverRows = Math.max(1, Math.min(x.rows - k, cursorY - k + 1));
+    const bottom = Math.max(0, hr.bottom - (sr.top + coverRows * rowH));
+    this.root.style.bottom = Math.round(bottom) + 'px';
   }
 
   readLines() {
@@ -334,6 +344,7 @@ class FilterOverlay {
 
   refresh() {
     if (!this.open || !this.xterm) return;
+    this.layout();
     const lines = this.readLines();
     this.lastLines = lines;
     const matcher = core.compileMatcher({ pattern: this.pattern, mode: this.mode, caseSensitive: this.cs });
@@ -413,7 +424,7 @@ class FilterOverlay {
     this.subs.forEach((d) => { try { d.dispose(); } catch (_) {} });
     this.expansions.forEach((e) => { try { e.marker && e.marker.dispose(); } catch (_) {} });
     if (this.onKey) document.removeEventListener('keydown', this.onKey, true);
-    if (this.host && this.onFocusIn) this.host.removeEventListener('focusin', this.onFocusIn, true);
+    if (this.ro) this.ro.disconnect();
     if (this.root && this.root.parentNode) this.root.parentNode.removeChild(this.root);
   }
 }

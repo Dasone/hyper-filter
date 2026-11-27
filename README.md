@@ -6,6 +6,7 @@ Press **Ctrl+Alt+F** in Hyper to open a live filter over the terminal buffer (ou
 - Matching keywords are **highlighted** in every shown line.
 - **▲ / ▼** boxes: lines of context above / below each hit.
 - Hidden stretches appear as `...v +10 | 37 hidden lines | ...^ +10`. Click `...v` to reveal more lines under the hit above, `...^` for lines above the hit below, or the middle text to reveal the whole gap. Only that spot expands.
+- The filter panel fills the top of the pane; the last few terminal rows (`terminalRows`) stay visible below it, so you can click there and keep typing commands as normal. Esc closes the panel only when the filter box has focus.
 - Live: new output is filtered as it arrives (stays pinned to bottom unless you scroll up).
 - Double-click a line to close the filter and jump to it in the terminal. `Esc` closes.
 - Selecting text before pressing the hotkey prefills the filter with it.
@@ -35,6 +36,7 @@ Format: modifiers `ctrl`, `shift`, `alt`, `cmd`/`meta` plus one key, joined by `
 ```js
 hyperFilter: {
   hotkey: 'ctrl+alt+f',
+  terminalRows: 5,       // terminal rows kept visible below the filter panel
   expandStep: 10,        // lines per click on ...v / ...^
   contextBefore: 2,
   contextAfter: 2,
