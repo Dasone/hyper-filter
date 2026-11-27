@@ -23,6 +23,19 @@ exports.decorateConfig = (config) => {
   return config;
 };
 
+// decorateConfig is not guaranteed to reach the renderer copy of this module, so also
+// read the user's raw config (window.config) directly. Re-read on every terminal init.
+function loadUserConfig() {
+  try {
+    const raw = typeof window !== 'undefined' && window.config && window.config.getConfig
+      ? window.config.getConfig() : null;
+    if (raw) {
+      baseConfig = Object.assign({}, baseConfig, raw);
+      cfg = Object.assign({}, DEFAULTS, raw.hyperFilter || {});
+    }
+  } catch (_) {}
+}
+
 // ---------- helpers ----------
 function parseHotkey(s) {
   const parts = String(s).toLowerCase().split('+').map((x) => x.trim());
@@ -138,6 +151,7 @@ class FilterOverlay {
 
   init(xterm) {
     this.xterm = xterm;
+    loadUserConfig();
     injectStyle();
     this.host = xterm.element.closest('.term_fit, .term_wrapper') || xterm.element.parentElement;
     if (getComputedStyle(this.host).position === 'static') this.host.style.position = 'relative';
