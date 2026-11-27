@@ -28,6 +28,19 @@ assert(M('cat', { regex: true, wholeWord: true }).test('cat') && !M('cat', { reg
 assert.ok(M('(', { regex: true }).error);
 assert.strictEqual(M(' | & ').empty, true);
 const hl = M('foo & !bar | baz').highlight; assert.deepStrictEqual('foo baz bar'.match(hl), ['foo', 'baz']);
+// whole-output scope (sameLine: false)
+{
+  const out = ['db up', 'timeout here', 'ok', 'db down'];
+  const mm = M('db & timeout', { sameLine: false });
+  const vw = computeView({ lines: out, matcher: mm, before: 0, after: 0, expansions: [] });
+  assert.deepStrictEqual(vw.items.filter(i => i.type === 'line').map(i => i.idx), [0, 1, 3]);
+  const none = computeView({ lines: ['db up', 'ok'], matcher: M('db & timeout', { sameLine: false }), before: 0, after: 0, expansions: [] });
+  assert.strictEqual(none.matchCount, 0);
+  const same = computeView({ lines: out, matcher: M('db & timeout'), before: 0, after: 0, expansions: [] });
+  assert.strictEqual(same.matchCount, 0);
+  const neg = computeView({ lines: ['a x', 'b'], matcher: M('a & !zzz', { sameLine: false }), before: 0, after: 0, expansions: [] });
+  assert.strictEqual(neg.matchCount, 1);
+}
 assert.deepStrictEqual(joinWrapped([{ text: 'ab ', isWrapped: false }, { text: 'cd', isWrapped: true }, { text: 'x', isWrapped: false }]),
   [{ start: 0, text: 'ab cd' }, { start: 2, text: 'x' }]);
 console.log('ok');

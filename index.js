@@ -8,12 +8,13 @@ const DEFAULTS = {
   contextAfter: 2, // default lines shown below each hit (adjustable in the UI)
   caseSensitive: false, // initial state of the Aa button
   wholeWord: false, // initial state of the W button
+  sameLine: true, // initial state of the ¶ button: & needs terms on one line (off = anywhere in the output)
   regex: false, // initial state of the .* button
   followOutput: true, // keep scrolled to the bottom while new output arrives
   refreshMs: 120, // live-update throttle
   highlightColor: '#ffd33d', // background of highlighted keywords
   highlightTextColor: '#000000',
-  terminalRows: 5, // terminal rows kept visible/usable below the filter panel
+  maxPanelHeight: 0.5, // the panel auto-sizes to its content, up to this fraction of the pane
 };
 
 let cfg = Object.assign({}, DEFAULTS);
@@ -85,13 +86,24 @@ function appendHighlighted(el, text, hl) {
   if (last < text.length) el.append(text.slice(last));
 }
 
+const HELP = [
+  'a | b      either (OR)',
+  'a & b      both (AND), binds tighter than |',
+  '!a           exclude lines containing a',
+  '\\| \\& \\!   literal | & !',
+  'Aa match case   W whole word   .* regex',
+  '¶  on: & needs both terms on the same line; off: anywhere in the output',
+  'Drag the bar below to resize (double-click: auto size)',
+  'Hotkey or Esc in the filter: close',
+].join('\n');
+
 let styleInjected = false;
 function injectStyle() {
   if (styleInjected || typeof document === 'undefined') return;
   styleInjected = true;
   const s = document.createElement('style');
   s.textContent = `
-.hf-root{position:absolute;top:0;left:0;right:0;bottom:0;z-index:50;border-bottom:2px solid var(--hf-accent);box-sizing:border-box;display:none;flex-direction:column;
+.hf-root{position:absolute;top:0;left:0;right:0;height:80px;z-index:50;box-sizing:border-box;display:none;flex-direction:column;
   background:var(--hf-bg);color:var(--hf-fg);font-family:var(--hf-font);font-size:var(--hf-size)}
 .hf-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid rgba(127,127,127,.35);
   flex:none;font:12px system-ui,sans-serif}
@@ -105,8 +117,11 @@ function injectStyle() {
 .hf-btn.hf-on{background:var(--hf-accent);color:#000;border-color:var(--hf-accent)}
 .hf-num{width:42px;background:rgba(127,127,127,.15);color:inherit;border:1px solid rgba(127,127,127,.45);
   border-radius:4px;padding:3px 4px;font:12px system-ui,sans-serif}
+.hf-split{flex:none;height:8px;cursor:ns-resize;background:var(--hf-accent);opacity:.55;touch-action:none}
+.hf-split:hover{opacity:1}
 .hf-status{opacity:.7;white-space:nowrap;min-width:90px;text-align:right}
-.hf-body{flex:1;overflow:auto;padding:4px 8px}
+.hf-body{flex:1;min-height:0;overflow:auto}
+.hf-inner{padding:4px 8px}
 .hf-line{white-space:pre-wrap;word-break:break-all;line-height:1.25;min-height:1.25em}
 .hf-ctx{opacity:.6}
 .hf-line mark{background:var(--hf-hl);color:var(--hf-hl-fg);border-radius:2px;padding:0 1px;font-weight:bold}
@@ -119,7 +134,11 @@ function injectStyle() {
 .hf-gap .hf-link:hover{border-color:var(--hf-accent);background:rgba(127,127,127,.2)}
 .hf-gap .hf-all{cursor:pointer;opacity:.7}
 .hf-gap .hf-all:hover{opacity:1;text-decoration:underline}
-.hf-empty{opacity:.6;padding:12px;font:13px system-ui,sans-serif}
+.hf-empty{padding:14px 12px;font:13px system-ui,sans-serif}
+.hf-msg{opacity:.75}
+.hf-hint{display:flex;flex-wrap:wrap;gap:2px 16px;margin-top:8px;opacity:.6;font:12px/1.4 var(--hf-font)}
+.hf-hi{white-space:nowrap}
+.hf-hi b{font-weight:bold;color:var(--hf-accent)}
 `;
   document.head.appendChild(s);
 }
@@ -144,9 +163,11 @@ class FilterOverlay {
     const pick = (k, d) => (saved[k] !== undefined ? saved[k] : d);
     this.cs = !!pick('cs', cfg.caseSensitive);
     this.word = !!pick('word', cfg.wholeWord);
+    this.line = !!pick('line', cfg.sameLine);
     this.regex = !!pick('regex', cfg.regex);
     this.before = pick('before', cfg.contextBefore);
     this.after = pick('after', cfg.contextAfter);
+    this.userH = null; // panel height (px) set by dragging; lasts until the filter is closed
     this.expansions = [];
     this.lastLines = [];
     this.stick = true;
@@ -167,7 +188,9 @@ class FilterOverlay {
     this.xterm = xterm;
     loadUserConfig();
     injectStyle();
-    this.host = xterm.element.closest('.term_fit, .term_wrapper') || xterm.element.parentElement;
+    this.termHost = xterm.element.parentElement; // the box the terminal is mounted in (moved/shrunk below the panel)
+    this.host = xterm.element.closest('.term_fit, .term_wrapper') || this.termHost;
+    if (this.host === this.termHost && this.host.parentElement) this.host = this.host.parentElement;
     if (getComputedStyle(this.host).position === 'static') this.host.style.position = 'relative';
 
     // hotkey may be a string ('ctrl+shift+f') or an array of strings (several bindings)
@@ -205,18 +228,40 @@ class FilterOverlay {
   buildUI() {
     if (this.root) return;
     const input = (this.input = h('input', { class: 'hf-input', type: 'text', spellcheck: 'false',
-      placeholder: 'a | b = OR,  a & b = AND,  !a = exclude,  \\| \\& to escape   (Esc closes)' }));
+      placeholder: 'Filter',
+      title: HELP }));
     this.csBtn = h('button', { class: 'hf-btn', text: 'Aa', title: 'Match case' });
     this.wordBtn = h('button', { class: 'hf-btn', text: 'W', title: 'Whole words only' });
+    this.lineBtn = h('button', { class: 'hf-btn', text: '¶', title: 'On: a & b needs both on the SAME line.\nOff: a & b may be on different lines anywhere in the output.' });
     this.reBtn = h('button', { class: 'hf-btn', text: '.*', title: 'Regular expression (disables | & ! syntax)' });
     this.beforeIn = h('input', { class: 'hf-num', type: 'number', min: '0', max: '1000', title: 'Lines to show ABOVE each hit' });
     this.afterIn = h('input', { class: 'hf-num', type: 'number', min: '0', max: '1000', title: 'Lines to show BELOW each hit' });
     this.status = h('span', { class: 'hf-status' });
     const closeBtn = h('button', { class: 'hf-btn', text: '✕', title: 'Close (Esc)' });
-    const bar = h('div', { class: 'hf-bar' }, input, this.csBtn, this.wordBtn, this.reBtn,
+    const bar = h('div', { class: 'hf-bar' }, input, this.csBtn, this.wordBtn, this.lineBtn, this.reBtn,
       h('span', { text: '▲' }), this.beforeIn, h('span', { text: '▼' }), this.afterIn, this.status, closeBtn);
     this.body = h('div', { class: 'hf-body' });
-    this.root = h('div', { class: 'hf-root' }, bar, this.body);
+    this.bar = bar;
+    const split = (this.split = h('div', { class: 'hf-split', title: 'Drag to resize (double-click: auto size)' }));
+    this.root = h('div', { class: 'hf-root' }, bar, this.body, split);
+    split.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); this.dragging = true;
+      try { split.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    split.addEventListener('pointermove', (e) => {
+      if (!this.dragging) return;
+      const hr = this.host.getBoundingClientRect();
+      this.userH = e.clientY - hr.top + 4; // handle centre follows the pointer
+      this.layout();
+    });
+    const endDrag = (e) => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      try { split.releasePointerCapture(e.pointerId); } catch (_) {}
+    };
+    split.addEventListener('pointerup', endDrag);
+    split.addEventListener('pointercancel', endDrag);
+    split.addEventListener('dblclick', () => { this.userH = null; this.layout(); });
     this.host.appendChild(this.root);
 
     input.addEventListener('input', () => { this.pattern = input.value; this.expansions = []; this.schedule(true); });
@@ -224,7 +269,7 @@ class FilterOverlay {
       this[key] = !this[key]; this.expansions = []; this.persist(); this.syncControls(); this.schedule(true);
       this.input.focus();
     });
-    toggle(this.csBtn, 'cs'); toggle(this.wordBtn, 'word'); toggle(this.reBtn, 'regex');
+    toggle(this.csBtn, 'cs'); toggle(this.wordBtn, 'word'); toggle(this.lineBtn, 'line'); toggle(this.reBtn, 'regex');
     const num = (el, key) => el.addEventListener('input', () => {
       this.expansions = []; this[key] = Math.max(0, parseInt(el.value, 10) || 0); this.persist(); this.schedule(true);
     });
@@ -259,12 +304,13 @@ class FilterOverlay {
   }
 
   persist() {
-    saveState({ cs: this.cs, word: this.word, regex: this.regex, before: this.before, after: this.after });
+    saveState({ cs: this.cs, word: this.word, line: this.line, regex: this.regex, before: this.before, after: this.after });
   }
 
   syncControls() {
     this.csBtn.classList.toggle('hf-on', this.cs);
     this.wordBtn.classList.toggle('hf-on', this.word);
+    this.lineBtn.classList.toggle('hf-on', this.line);
     this.reBtn.classList.toggle('hf-on', this.regex);
     if (document.activeElement !== this.beforeIn) this.beforeIn.value = this.before;
     if (document.activeElement !== this.afterIn) this.afterIn.value = this.after;
@@ -291,7 +337,7 @@ class FilterOverlay {
     this.open = true;
     this.applyTheme();
     this.root.style.display = 'flex';
-    try { this.xterm.scrollToBottom(); } catch (_) {}
+    this.userH = null; // every open starts auto-sized
     this.layout();
     const sel = (this.xterm.getSelection && this.xterm.getSelection()) || '';
     // the search text is cleared on every open (buttons / context counts persist);
@@ -314,6 +360,7 @@ class FilterOverlay {
     if (!this.open) return;
     this.open = false;
     this.root.style.display = 'none';
+    this.restoreTerminal();
     try { this.xterm.focus(); } catch (_) {}
   }
 
@@ -324,20 +371,57 @@ class FilterOverlay {
     this.timer = setTimeout(() => { this.timer = null; this.refresh(); }, cfg.refreshMs);
   }
 
-  // Panel covers the top of the pane; the last `terminalRows` rows up to the cursor stay visible.
+  naturalHeight() {
+    if (!this.inner) return 0;
+    return this.bar.offsetHeight + this.inner.offsetHeight + this.split.offsetHeight;
+  }
+
+  // Real split: the panel sits at the top; the terminal's own box is moved below it and
+  // shrunk, then refit, so the terminal keeps its own rows, scrollback and prompt.
   layout() {
     if (!this.open || !this.xterm || !this.root) return;
+    const hostH = this.host.getBoundingClientRect().height;
+    if (!hostH) return;
     const x = this.xterm;
     const screen = x.element.querySelector('.xterm-screen') || x.element;
-    const sr = screen.getBoundingClientRect();
-    const hr = this.host.getBoundingClientRect();
-    if (!x.rows || !sr.height) return;
-    const rowH = sr.height / x.rows;
-    const k = Math.max(1, cfg.terminalRows | 0);
-    const cursorY = x.buffer.active.cursorY;
-    const coverRows = Math.max(1, Math.min(x.rows - k, cursorY - k + 1));
-    const bottom = Math.max(0, hr.bottom - (sr.top + coverRows * rowH));
-    this.root.style.bottom = Math.round(bottom) + 'px';
+    const rowH = (screen.getBoundingClientRect().height / (x.rows || 1)) || 16;
+    const maxH = Math.max(80, hostH - rowH * 3);
+    const wanted = this.userH != null ? this.userH : Math.min(this.naturalHeight(), hostH * cfg.maxPanelHeight);
+    const H = Math.round(Math.max(this.bar.offsetHeight + this.split.offsetHeight + 12, Math.min(wanted, maxH)));
+    this.root.style.height = H + 'px';
+    this.shiftTerminal(H);
+  }
+
+  shiftTerminal(H) {
+    const t = this.termHost;
+    if (!t || this.shifted === H) return;
+    if (!this.savedStyle) {
+      this.savedStyle = {};
+      ['position', 'top', 'left', 'right', 'bottom', 'width', 'height'].forEach((k) => { this.savedStyle[k] = t.style[k]; });
+    }
+    this.shifted = H;
+    Object.assign(t.style, { position: 'absolute', left: '0', right: '0', bottom: '0', width: 'auto', height: 'auto', top: H + 'px' });
+    this.requestRefit();
+  }
+
+  restoreTerminal() {
+    if (this.savedStyle && this.termHost) Object.assign(this.termHost.style, this.savedStyle);
+    this.savedStyle = null;
+    this.shifted = null;
+    this.requestRefit(true);
+  }
+
+  requestRefit(scrollToEnd) {
+    clearTimeout(this.refitT);
+    this.refitT = setTimeout(() => {
+      const t = this.termComp;
+      try {
+        if (t.fitAddon && t.fitAddon.fit) t.fitAddon.fit();
+        else if (t.fitResize) t.fitResize();
+        else window.dispatchEvent(new Event('resize'));
+      } catch (_) {}
+      if (scrollToEnd) { try { this.xterm.scrollToBottom(); } catch (_) {} }
+    }, 60);
   }
 
   readLines() {
@@ -368,18 +452,35 @@ class FilterOverlay {
 
   refresh() {
     if (!this.open || !this.xterm) return;
-    this.layout();
+    const matcher = core.compileMatcher({ pattern: this.pattern, caseSensitive: this.cs, wholeWord: this.word, regex: this.regex, sameLine: this.line });
+    this.input.classList.toggle('hf-bad', !!matcher.error);
+    if (matcher.empty || matcher.error) {
+      this.lastLines = [];
+      this.status.textContent = matcher.error ? 'bad regex' : '';
+      return this.renderMessage(matcher.error ? `Invalid regular expression: ${matcher.error}` : null);
+    }
     const lines = this.readLines();
     this.lastLines = lines;
-    const matcher = core.compileMatcher({ pattern: this.pattern, caseSensitive: this.cs, wholeWord: this.word, regex: this.regex });
-    this.input.classList.toggle('hf-bad', !!matcher.error);
     const view = core.computeView({
       lines: lines.map((l) => l.text), matcher,
       before: this.before, after: this.after, expansions: this.resolveExpansions(lines),
     });
-    this.status.textContent = matcher.error ? 'bad regex'
-      : matcher.empty ? `${lines.length} lines` : `${view.matchCount} hits · ${view.shown}/${lines.length}`;
+    this.status.textContent = `${view.matchCount} hits · ${view.shown}/${lines.length}`;
+    if (!view.matchCount) return this.renderMessage(null);
     this.render(view, matcher);
+  }
+
+  renderMessage(text) {
+    const inner = h('div', { class: 'hf-inner' }, h('div', { class: 'hf-empty' },
+      h('div', { class: 'hf-msg', text: text || 'No matches yet (live — new output is checked automatically).' }),
+      // one flowing row; items wrap onto a new row only when the panel is too narrow
+      h('div', { class: 'hf-hint' }, ...[
+        ['a | b', 'either (OR)'], ['a & b', 'both (AND)'], ['!a', 'exclude'],
+        ['\\| \\& \\!', 'literal'], ['Aa', 'case'], ['W', 'whole word'], ['¶', 'same line'], ['.*', 'regex'],
+      ].map(([k, v]) => h('span', { class: 'hf-hi' }, h('b', { text: k }), ' ' + v)))));
+    this.inner = inner;
+    this.body.replaceChildren(inner);
+    this.layout();
   }
 
   render(view, matcher) {
@@ -408,11 +509,12 @@ class FilterOverlay {
         frag.append(g);
       }
     }
-    if (!view.items.length) frag.append(h('div', { class: 'hf-empty', text: 'No lines in terminal buffer.' }));
-    else if (!matcher.empty && !view.matchCount && !matcher.error) frag.append(h('div', { class: 'hf-empty', text: 'No matches yet (live — new output is checked automatically).' }));
-
     const keep = this.body.scrollTop;
-    this.body.replaceChildren(frag);
+    const inner = h('div', { class: 'hf-inner' });
+    inner.append(frag);
+    this.inner = inner;
+    this.body.replaceChildren(inner);
+    this.layout();
     if (cfg.followOutput && this.stick) this.body.scrollTop = this.body.scrollHeight;
     else this.body.scrollTop = keep;
   }
@@ -444,6 +546,8 @@ class FilterOverlay {
 
   destroy() {
     this.destroyed = true;
+    if (this.open) this.restoreTerminal();
+    clearTimeout(this.refitT);
     clearTimeout(this.timer);
     this.subs.forEach((d) => { try { d.dispose(); } catch (_) {} });
     this.expansions.forEach((e) => { try { e.marker && e.marker.dispose(); } catch (_) {} });

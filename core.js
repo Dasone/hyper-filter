@@ -38,11 +38,12 @@ function termSource(t, whole) {
 }
 
 /**
- * opts: { pattern, caseSensitive, wholeWord, regex }
+ * opts: { pattern, caseSensitive, wholeWord, regex, sameLine }
+ * sameLine (default true): & needs its terms on one line; false: terms may be on different lines of the output.
  * regex=false: pattern uses | & ! (see parseExpression). regex=true: pattern is one regex.
  * Returns { empty, test(line), highlight: RegExp|null, error: string|null }
  */
-function compileMatcher({ pattern, caseSensitive, wholeWord, regex }) {
+function compileMatcher({ pattern, caseSensitive, wholeWord, regex, sameLine }) {
   const flags = caseSensitive ? '' : 'i';
   if (!pattern) return { empty: true, test: () => true, highlight: null, error: null };
 
@@ -61,9 +62,26 @@ function compileMatcher({ pattern, caseSensitive, wholeWord, regex }) {
     g.map((x) => ({ neg: x.neg, re: new RegExp(termSource(x.t, wholeWord), flags), src: termSource(x.t, wholeWord) })));
   if (!groups.length) return { empty: true, test: () => true, highlight: null, error: null };
 
-  const test = (l) => groups.some((g) => g.every((x) => x.re.test(l) !== x.neg));
   const hlSrc = [...new Set(groups.flat().filter((x) => !x.neg).map((x) => x.src))].join('|');
-  return { empty: false, test, highlight: hlSrc ? new RegExp(hlSrc, flags + 'g') : null, error: null };
+  const highlight = hlSrc ? new RegExp(hlSrc, flags + 'g') : null;
+
+  if (sameLine !== false) {
+    // every term of an AND group must be on the SAME line
+    const test = (l) => groups.some((g) => g.every((x) => x.re.test(l) !== x.neg));
+    return { empty: false, test, highlight, error: null };
+  }
+
+  // Whole-output scope: an AND group counts when each of its terms occurs on SOME line of the
+  // output (and each !term on none). Then every line containing one of the group's terms is shown.
+  let active = groups;
+  const prepare = (lines) => {
+    active = groups.filter((g) => g.every((x) => lines.some((l) => x.re.test(l)) !== x.neg));
+  };
+  const test = (l) => active.some((g) => {
+    const pos = g.filter((x) => !x.neg);
+    return pos.length ? pos.some((x) => x.re.test(l)) : true;
+  });
+  return { empty: false, test, highlight, error: null, prepare };
 }
 
 /**
@@ -79,6 +97,7 @@ function computeView({ lines, matcher, before, after, expansions }) {
   const vis = new Uint8Array(n);
   const isMatch = new Uint8Array(n);
   let matchCount = 0;
+  if (matcher.prepare) matcher.prepare(lines);
 
   for (let i = 0; i < n; i++) {
     if (!matcher.test(lines[i])) continue;
